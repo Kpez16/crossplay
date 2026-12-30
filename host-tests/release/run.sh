@@ -65,7 +65,7 @@ done
 # reformatting the workflow does not turn a passing check into a failing one,
 # and reordering the arguments does not turn a failing one into a pass. One
 # merge-bin per board; each must place all three parts.
-for board in x4pro sticky papermono; do
+for board in x4pro sticky papermono eego_a4; do
   merge="$(tr '\n' ' ' < "$WF" | grep -o "merge-bin[^;]*gh_release_$board/firmware\.bin" || true)"
   if [ -z "$merge" ]; then
     bad "the release workflow never calls esptool merge-bin for $board"
@@ -103,7 +103,7 @@ elif grep -qE "dist/$legacy( |\"|$)" "$WF"; then
 else
   bad "the release does not publish '$legacy', so every fielded X4 Pro's Check for updates finds nothing"
 fi
-for board in STICKY PAPERMONO; do
+for board in STICKY PAPERMONO EEGO_A4; do
   board_name="$(grep -A1 "FREEINK_DEVICE_$board\$" "$TAGH" | grep -oE 'CROSSPOINT_BOARD_NAME "[^"]+"' | sed 's/.*"\(.*\)"/\1/')"
   if [ -z "$board_name" ]; then
     bad "cannot find the $board board name in FirmwareBoardTag.h"
@@ -242,7 +242,7 @@ for flag in CROSSPOINT_DEV_SERIAL_BRIDGE; do
     case "$section" in
       # Only development environments. A *_common section is inherited by its release env, and
       # any gh_release/slim env is something a tag actually builds.
-      env:x4pro|env:sticky|env:papermono|env:lilygo_t5s3) ;;
+      env:x4pro|env:sticky|env:papermono|env:eego_a4|env:picco|env:lilygo_t5s3) ;;
       *) bad_home="${bad_home:+$bad_home }$section" ;;
     esac
   done
@@ -771,6 +771,38 @@ else
   # docs/release-BODY.md, which is what body_path publishes. docs/release-notes.md
   # is the history and is deliberately not this file: they were one until
   # 2026-09-04, and every release page carried every earlier release.
+  # -- what a pull request's "What is new" section actually contributes ------
+  #
+  # v1.13.5 published a quote of Mario, a sentence of analysis and four rows of
+  # a markdown table as four bullets, because what_is_new() took every non-empty
+  # line under the heading and stripped a leading dash. Nothing was malformed
+  # and the page was 976 characters, so every check below passed it. The rule is
+  # now "bullets if the section has any", and this asserts it on the exact body
+  # shape that shipped.
+  if python3 - "$ROOT" <<'PYEOF'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("rn", sys.argv[1] + "/scripts_local/release_notes.py")
+rn = importlib.util.module_from_spec(spec); spec.loader.exec_module(rn)
+
+mixed = {"body": "## What is new\n\n- The shelves are back to their proper row height.\n\nMario said: *\"you messed up the UI.\"*\n\n| | a | b |\n|---|---|---|\n| row | 62 | 56 |\n\n## Cause\n\nupstream\n"}
+if rn.what_is_new(mixed) != ["The shelves are back to their proper row height."]:
+    print("mixed:", rn.what_is_new(mixed)); sys.exit(1)
+
+# A section of bare prose and no bullets still contributes, which is the shape
+# the forgiving version existed for.
+bare = {"body": "## What is new\n\nWikipedia shows a long article is opening.\n\n## Cause\n\nx\n"}
+if rn.what_is_new(bare) != ["Wikipedia shows a long article is opening."]:
+    print("bare:", rn.what_is_new(bare)); sys.exit(1)
+
+if rn.what_is_new({"body": "no section here"}) is not None:
+    sys.exit(1)
+PYEOF
+  then
+    ok
+  else
+    bad "what_is_new() does not take a pull request's bullets over the prose beside them; a body that explains itself under the heading publishes its explanation as bullets (v1.13.5)"
+  fi
+
   NOTES_FILE="$ROOT/docs/release-body.md"
   NOTES_BODY="$(cat "$NOTES_FILE" 2>/dev/null)"
   # The workflow must publish the body, not the history. A body_path pointing
@@ -1085,9 +1117,9 @@ if [ ! -f "$API" ]; then
   bad "site/api/firmware.js is gone -- the Install button has nothing to download from"
 else
   ok
-  api_boards="$(grep -oE 'crossplay-\{tag\}-[a-z0-9]+-full\.bin' "$API" \
+  api_boards="$(grep -oE 'crossplay-\{tag\}-[a-z0-9_]+-full\.bin' "$API" \
                 | sed -E 's/^crossplay-\{tag\}-//; s/-full\.bin$//' | sort -u)"
-  wf_boards="$(grep -oE 'crossplay-\$[{]?TAG[}]?-[a-z0-9]+-full\.bin' "$WF" \
+  wf_boards="$(grep -oE 'crossplay-\$[{]?TAG[}]?-[a-z0-9_]+-full\.bin' "$WF" \
                | sed -E 's/^crossplay-\$[{]?TAG[}]?-//; s/-full\.bin$//' | sort -u)"
   if [ -z "$api_boards" ]; then
     bad "api/firmware.js names no -full.bin image, so the Install button can never download one"

@@ -27,6 +27,87 @@ Everything above the marker is written by hand.
 - Built on CrossPlay 1.14.2
 - Fixes the board profile that drove GPIO2, the real-time clock's interrupt line, as a power latch
 
+### 1.16.8
+
+- xkcd: long titles and hover text are shown whole, and the front screen always names the newest comic. Thanks, jkusa-jr
+- EEGO A4: blacks in games no longer fade while the screen sits still. Thanks, fedede
+
+### 1.16.7
+
+- Instapaper: joins your saved Wi-Fi by itself and downloads long reading lists in one sync. Thanks, sarefo
+
+### 1.16.6
+
+- Instapaper: articles use your reader's line spacing, and the last page no longer repeats lines you already read. Thanks, sarefo
+
+### 1.16.5
+
+- Wikipedia: CLEAR empties the recent articles. Thanks, squirrel1029284756
+- xkcd: the download shows what it is doing from the first second. Thanks, joshuacarmack
+- Sketchpad: a new app in Apps. Draw with your finger, undo and redo, and keep your drawings in a gallery. Thanks, sarefo
+- Instapaper: articles use your reader's font, size and margins, open where you left off, and can be archived straight from the list. Thanks, sarefo
+
+### 1.16.4
+
+- More free memory: downloading books (OPDS), plugins, fonts and Instapaper articles works again on the X4 Pro, where it could stop with a memory error. Thanks, t0mg
+- EEGO A4: darker blacks and less ghosting. To let the reader tune its own screen, put it to sleep three times while it is plugged in.
+
+### 1.16.3
+
+- Sign: a new app in Apps. BUSY, MEETING, AWAY or your own words, full screen for your desk or door. Thanks, michikrug
+- Pomodoro: a new app in Apps. A focus timer for 15, 25 or 60 minutes or your own time, counting down inside a ring. Thanks, michikrug
+- Train Tracks: a new puzzle game in Games. Lay one railway between the two stations; the numbers say how many pieces of track each row and column holds. Thanks, bhaggs
+
+### 1.16.2
+
+- CrossPlay on the EEGO Reader A4 / A4 Lite (experimental)
+
+### 1.16.1
+
+- Go between two devices: a small fix to the game the two devices share. Nothing changes in play
+
+### 1.16.0
+
+- Weather: a new app in Apps. Today and the next six days for your city, read only when you open it
+- Wikipedia in German: 50,000 articles, installed from the same page as English
+- Wikipedia: with two languages on the card it opens on a chooser, and German search has ä, ö, ü and ß keys
+- Reading Stats: a new app in Apps. Minutes read each day for two weeks, this week's total, your streak and the books you finished this year
+- Study: a long answer under a nearly full question opens on its own page
+- Study: the chart on the deck screen no longer crowds the line above it
+- Wikipedia: article titles wrap to two lines instead of being shortened
+- Lists: the scroll bar ends with the last row
+- Keyboard: a key label that does not fit is no longer drawn cut short
+
+### 1.15.1
+
+- RSS: the last page of a list shows its posts again
+- Study: the card count no longer covers the back arrow in the Classic theme
+- Study: a short question and a long answer share a page instead of leaving one nearly empty
+- Wikipedia, RSS and Study keep the page margins
+- Study: a wrong clock now says WRONG DATE instead of "nothing to review", and Sync sets it
+- Wordle and Connections open today's puzzle even when the clock is months behind
+- Notes: the menu says EDIT ON YOUR PHONE
+- BOOX Picco support (experimental, untested by us): firmware-picco.bin goes into its app slot only
+- The Install button no longer writes over a BOOX Picco's recovery partition
+
+### 1.15.0
+
+- CrossPoint 2.0: Settings in sections, OPDS 2.0 catalogs, GIF pictures in books, deeper dictionary lookup; Noto Serif is now an SD-card font, so Study and Wikipedia use Noto Sans
+- From CrossPoint since 2.0: the OPDS browser also opens from File Transfer, Show File Extensions and Orient Side Buttons settings, a vocabulary history for dictionary lookups, SD card space in About, and actions for a power-button double click
+- RSS: a new app in Apps. Add feeds from your phone; they refresh when you open it
+- Study: a long card pages with the side buttons instead of stopping at "...", and a long answer opens on its own page
+- Study: word lists made by the deck converter no longer show up as books (thanks jokot)
+- Wikipedia: the install screen stays readable once the cable is connected (thanks jokot)
+- Wikipedia and Study: header titles sit beside the back button instead of running into it
+
+### 1.14.4
+
+- Sudoku: the lines between the 3x3 boxes are heavier, so the boxes are easier to tell apart.
+
+### 1.14.3
+
+- Solitaire: in a long column, the top open card always shows its rank and suit.
+
 ### 1.14.2
 
 - Sync CrossPoint develop (18 commits)
@@ -165,14 +246,7 @@ Everything above the marker is written by hand.
 ### 1.13.5
 
 - The app and game shelves are back to their proper row height, and every icon sits on its own row again. 1.13.4 made the rows shorter and walked each icon down into its neighbour until the last one dropped off the list.
-- Mario, on v1.13.4: *"you really messed up the UI. Seems like you made each row on the app or game selector shorter (without reason) and broke all the icons and such."*
-- Both halves are one bug, and the icons are a consequence of the rows.
-- | | intended | v1.13.4 resolved |
-- |---|---|---|
-- | row height | `theme.rowHeight` = **62** | **56** |
-- | row gap | `listRowGap` = **4** | **6** |
-- | pitch | 66 | 62 |
-- Wikipedia: show that a long article is opening, without adding to the wait
+- Wikipedia shows that a long article is opening, without adding to the wait.
 
 ### 1.13.4
 

@@ -3,7 +3,7 @@
 Two owners share this directory, and the split is deliberate.
 
 **Upstream's reference docs keep upstream's filenames**, so merges from
-CrossPoint stay cheap: `activity-manager.md`, `comparison.md`, `dictionary.md`,
+CrossPoint stay cheap: `activity-manager.md`, `comparison.md`, `controls.md`, `dictionary.md`,
 `file-formats.md`, `fix-bricked-xteink.md`, `focus-reading.md`,
 `hyphenation-trie-format.md`, `i18n.md`, `plugin-events.md`, `sd-card-fonts.md`,
 `sd-plugins.md`, `translators.md`, `troubleshooting.md`, `webserver*.md`,
@@ -151,3 +151,11 @@ files are also written _to_ Mario rather than _by_ him, which is why they say
 
 [PaperMono support](papermono.md) documents the PaperMono / Lite hardware,
 build environments, installation assets and device verification steps.
+
+[BOOX Picco support](picco.md) documents the experimental Picco: why it gets
+only its app slot, what each install and update path does with it, what its
+apps see, and everything that still needs a Picco in hand.
+
+[EEGO Reader A4 support](eego.md) documents the experimental EEGO A4 and A4
+Lite: the 552x768 panel the games lay out on, the release assets, the stock
+firmware backup, and what a first owner should check.

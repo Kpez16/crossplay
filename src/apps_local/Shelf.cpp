@@ -33,17 +33,24 @@
 #include "notes/NotesActivity.h"
 #include "picross/PicrossActivity.h"
 #include "player/PlayerActivity.h"
+#include "pomodoro/PomodoroActivity.h"
+#include "readingstats/ReadingStatsActivity.h"
+#include "rss/RssActivity.h"
 #include "seasalt/SeaSaltActivity.h"
+#include "sign/SignActivity.h"
+#include "sketch/SketchActivity.h"
 #include "solitaire/SolitaireActivity.h"
 #include "study/StudyActivity.h"
 #include "sudoku/SudokuActivity.h"
 #include "tak/TakActivity.h"
 #include "toybattle/ToyBattleActivity.h"
+#include "traintracks/TrainTracksActivity.h"
 #include "trivia/TriviaActivity.h"
 #include "ui/ToyboxIcons.h"
 #include "underhand/UnderhandActivity.h"
 #include "wallpapers/WallpapersActivity.h"
 #include "wavelength/WavelengthActivity.h"
+#include "weather/WeatherActivity.h"
 #include "wikipedia/WikipediaActivity.h"
 #include "wordle/WordleActivity.h"
 #include "xkcd/XkcdActivity.h"
@@ -82,6 +89,7 @@ constexpr shelf::Item kGames[] = {
     {"WORDLE", &icon_wordle_32, &WordleActivity::create},
     // No Tak icon yet; the Go stones stand in until one is drawn.
     {"TAK", &icon_go_32, &TakActivity::create},
+    {"TRAIN TRACKS", &icon_traintracks_32, &TrainTracksActivity::create},
 };
 constexpr shelf::Item kApps[] = {
     {"STUDY", &icon_study_32, &StudyActivity::create},
@@ -94,6 +102,17 @@ constexpr shelf::Item kApps[] = {
     // Card #516. The icon is the Lucide list mark borrowed from Murdle while
     // the screens are being chosen; a Notes mark comes with the real app.
     {"NOTES", &icon_murdle_face_clues_32, &NotesActivity::create},
+    // Appended rather than placed beside Hacker News: a row inserted above
+    // others moves every one of them under a thumb that knows where they were.
+    {"RSS", &icon_rss_32, &RssActivity::create},
+    // Card #763. Appended, like RSS, so no row above it moves.
+    {"WEATHER", &icon_weather_32, &WeatherActivity::create},
+    // Card #762. Appended, for the same reason RSS was.
+    {"READING STATS", &icon_readingstats_32, &ReadingStatsActivity::create},
+    // Appended so no row above it moves.
+    {"POMODORO", &icon_pomodoro_32, &PomodoroActivity::create},
+    {"SIGN", &icon_sign_32, &SignActivity::create},
+    {"SKETCHPAD", &icon_sketchpad_32, &SketchActivity::create},
 };
 
 // The two rows Home grows, in reading order. Titles are Title Case because

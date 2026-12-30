@@ -37,7 +37,9 @@
 #include "ToyBattleScreens.h"
 #include "ToyboxScreen.h"
 #include "ToyboxText.h"
+#include "TrainTracksScreens.h"
 #include "Utf8.h"
+#include "XkcdCore.h"
 #include "XkcdScreens.h"
 #include "corpus.generated.h"
 #include "fonts/instrument_10.h"
@@ -847,7 +849,109 @@ void xkcdReaderBar() {
   report(tally);
 }
 
+// Every comic's alt text, turned page by page the way the button turns it. What
+// the pages show, joined up, is the whole text; and the title above it is whole.
+void xkcdAltText() {
+  Tally tally{"xkcd: comic titles over the alt text"};
+  int paged = 0;
+  int mostPages = 1;
+  for (const fui::Size size : {fui::Size{480, 800}, fui::Size{552, 768}}) {
+    fui::DeviceContext device = panel();
+    device.width = size.width;
+    device.height = size.height;
+    for (int i = 0; i < fitted::kXkcdTitleCount; ++i) {
+      const char* alt = fitted::kXkcdAlts[i];
+      const std::string name = std::string("alt text of \"") + fitted::kXkcdTitles[i] + "\"";
+      ok(std::strlen(alt) < static_cast<size_t>(xkcd::kAltBytes), name + " fits the app's buffer");
+      std::string shown;
+      int pages = 1;
+      for (int page = 0; page < pages; ++page) {
+        Paint paint("readingChromeFaces");
+        toybox::Frame frame(paint.target, device, fui::InputSnapshot{}, paint.interactions);
+        toybox::Screen screen(frame);
+        xkcdui::AltModel model;
+        model.num = 1;
+        model.title = fitted::kXkcdTitles[i];
+        model.alt = alt;
+        model.page = page;
+        pages = xkcdui::buildAlt(screen, model);
+        if (page == 0) expectWhole(tally, paint.target, fitted::kXkcdTitles[i]);
+        const fitted::TextRun* button = nullptr;
+        bool afterTitle = false;
+        for (const fitted::TextRun& run : paint.target.texts) {
+          const bool isButton = run.asked == "MORE" || run.asked == "BACK TO THE COMIC";
+          if (isButton) button = &run;
+          if (afterTitle && !isButton) {
+            ok(!run.cut(), name + " draws each line whole");
+            shown += run.asked;
+          }
+          if (run.asked == model.title) afterTitle = true;
+        }
+        ok(button != nullptr && button->asked == (page + 1 < pages ? "MORE" : "BACK TO THE COMIC"),
+           name + " offers the next page until the last");
+        for (const fitted::TextRun& run : paint.target.texts) {
+          if (button != nullptr && &run != button) {
+            ok(run.rect.bottom() <= button->rect.y, name + " stays above the button");
+          }
+        }
+      }
+      ok(shown == alt, name + " is shown to its end");
+      if (pages > 1) ++paged;
+      if (pages > mostPages) mostPages = pages;
+    }
+  }
+  std::printf("xkcd: %d alt texts need more than one page, the longest needs %d\n", paged, mostPages);
+  report(tally);
+}
+
 }  // namespace
+
+// --- Train Tracks -----------------------------------------------------------
+//
+// Every header's title at the display cut, on every screen and at every level.
+// "TRAIN TRACKS" beside "MEDIUM" did not fit it, and the band stepped that one
+// title down a cut: the board's header looked unlike every other screen's, and
+// only at one difficulty of three.
+void trainTracksHeaders() {
+  namespace tt = traintracks;
+  Tally tally{"train tracks: every header title"};
+  static tt::GenWork work;
+  auto paint = [&](auto&& build, const char* title) {
+    Paint p("toyboxFaces");
+    toybox::Frame frame(p.target, panel(), fui::InputSnapshot{}, p.interactions);
+    toybox::Screen screen(frame, toybox::themeTokens());
+    build(screen);
+    expectAtCut(tally, p.target, title, toybox::kDisplayFont);
+  };
+  for (const tt::Level level : {tt::Level::Easy, tt::Level::Medium, tt::Level::Hard}) {
+    tt::Game game;
+    game.level = level;
+    tt::Generated made;
+    ok(tt::generate(level, 0x7A1A0000u + static_cast<uint32_t>(level), 400, made, work), "a puzzle to draw");
+    game.puzzle = made.puzzle;
+    tt::resetBoard(game.board, game.puzzle);
+    traintracksui::BoardModel board;
+    board.puzzle = &game.puzzle;
+    board.board = &game.board;
+    board.level = level;
+    paint([&](toybox::Screen& s) { traintracksui::buildBoard(s, board); }, "TRAIN TRACKS");
+    board.solved = true;
+    paint([&](toybox::Screen& s) { traintracksui::buildBoard(s, board); }, "SOLVED");
+    traintracksui::MenuModel menu;
+    menu.game = &game;
+    paint([&](toybox::Screen& s) { traintracksui::buildMenu(s, menu); }, "TRAIN TRACKS");
+    traintracksui::NewGameModel fresh;
+    fresh.selected = level;
+    fresh.preview = &game;
+    paint([&](toybox::Screen& s) { traintracksui::buildNewGame(s, fresh); }, "NEW PUZZLE");
+  }
+  for (int page = 0; page < traintracksui::howToPages(); ++page) {
+    traintracksui::HowToModel model;
+    model.page = page;
+    paint([&](toybox::Screen& s) { traintracksui::buildHowTo(s, model); }, "HOW TO PLAY");
+  }
+  report(tally);
+}
 
 int main() {
   std::printf("--- every title, every real string ---\n");
@@ -865,6 +969,8 @@ int main() {
   toyBattleHowTo();
   hackerNewsReader();
   xkcdReaderBar();
+  xkcdAltText();
+  trainTracksHeaders();
   std::printf("\n%d real strings walked, %d of them shown short because no bound cut could take them\n", walked,
               residual);
   std::printf("%d checks, %d failed\n", checks, failed);

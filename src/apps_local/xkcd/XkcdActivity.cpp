@@ -32,15 +32,14 @@ constexpr const char* kReadPath = "/xkcd/read.bin";
 constexpr const char* kTmpPng = "/xkcd/.tmp.png";
 constexpr const char* kTmpBmp = "/xkcd/.tmp.bmp";
 
-// The comic is blitted a band at a time through a stack buffer rather than
+// The comic is blitted a band at a time through a fixed-size buffer rather than
 // assembled whole: the tallest comic in the archive is 6370 rows, which at
 // 1bpp is 74KB, and taking a heap block that size once per comic is exactly
-// the churn that fragments a device with no room to spare. Sixteen rows of the
-// widest possible comic is 1600 bytes -- too big for the stack under the
-// 256-byte rule, so it lives in the .bss as a single fixed pool.
+// the churn that fragments a device with no room to spare. The band buffer
+// (7008 B) and gap-flag scratch are allocated once on onEnter() and freed on
+// onExit() so xkcd holds zero static internal DRAM while closed.
 constexpr int kBandRows = 16;
 constexpr int kMaxStride = (xkcd::kMaxArtWidth + 7) / 8;
-uint8_t gBand[kBandRows * kMaxStride];
 
 // The gap flags for one step, sized from the same arithmetic the window is
 // derived from rather than from a number written down beside it. That
@@ -53,7 +52,6 @@ uint8_t gBand[kBandRows * kMaxStride];
 // the bound only over-allocates, never under.
 constexpr int kReaderViewportH = 800 - 44;
 constexpr int kMaxGapRows = xkcd::gapRowsFor(kReaderViewportH);
-uint8_t gGapFlags[kMaxGapRows];
 
 // A ByteSource over an open HalFile. Every read seeks first, because the three
 // files are read out of order (an index binary search interleaves with row
@@ -104,16 +102,11 @@ void XkcdActivity::onEnter() {
   // it is the comic that is sideways, not the app. See
   // docs/apps/xkcd-pack-format.md.
   toybox::ensureFonts(renderer);
+  band_ = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(kBandRows * kMaxStride));
+  gapFlags_ = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(kMaxGapRows));
 
   archiveOpen_ = openArchive();
-  if (archiveOpen_) {
-    loadReadState();
-    // The headline offers the newest comic on the card.
-    xkcd::Comic newest{};
-    if (archive_.at(*indexSrc_, archive_.count() - 1, newest)) {
-      xkcd::readTitle(*textSrc_, newest, title_, sizeof(title_));
-    }
-  }
+  if (archiveOpen_) loadReadState();
   view_ = View::Menu;
   requestUpdate();
 }
@@ -121,6 +114,8 @@ void XkcdActivity::onEnter() {
 void XkcdActivity::onExit() {
   saveReadState();
   closeArchive();
+  band_.reset();
+  gapFlags_.reset();
 
   // The radio has to come down before the activity does, the same way the
   // Hacker News app does it; skipping silentRestart leaves the next app on a
@@ -167,6 +162,12 @@ bool XkcdActivity::openArchive() {
   if (!archive_.open(*indexSrc_)) {
     LOG_ERR("XKCD", "%s is not a pack this build can read", kIndexPath);
     return false;
+  }
+  // The front screen offers the newest comic on the card.
+  latestTitle_[0] = '\0';
+  xkcd::Comic newest{};
+  if (archive_.at(*indexSrc_, archive_.count() - 1, newest)) {
+    xkcd::readTitle(*textSrc_, newest, latestTitle_, sizeof(latestTitle_));
   }
   LOG_INF("XKCD", "pack open: %d comics, newest #%u", archive_.count(), archive_.maxNum());
   return true;
@@ -396,7 +397,7 @@ void XkcdActivity::pan(const bool down) {
   xkcd::gapWindowFor(r, viewportH, target, firstRow, rowCount);
 
   xkcd::GapWindow window;
-  if (rowCount > 0 && rowCount <= kMaxGapRows && r.stride <= kMaxStride) {
+  if (band_ && gapFlags_ && rowCount > 0 && rowCount <= kMaxGapRows && r.stride <= kMaxStride) {
     // Stream the rows past rowIsGap a band at a time and keep only the flags.
     // Holding the window as pixels would be ~19KB on the heap for every tap;
     // as flags it is one byte a row.
@@ -406,15 +407,15 @@ void XkcdActivity::pan(const bool down) {
       int rows = kBandRows;
       if (rows > rowCount - done) rows = rowCount - done;
       const uint32_t at = r.offset + static_cast<uint32_t>(firstRow + done) * r.stride;
-      ok = imageSrc_->read(at, gBand, static_cast<uint32_t>(rows) * r.stride);
+      ok = imageSrc_->read(at, band_.get(), static_cast<uint32_t>(rows) * r.stride);
       if (!ok) break;
       for (int row = 0; row < rows; ++row) {
-        gGapFlags[done + row] = xkcd::rowIsGap(gBand + row * r.stride, r.width) ? 1 : 0;
+        gapFlags_[done + row] = xkcd::rowIsGap(band_.get() + row * r.stride, r.width) ? 1 : 0;
       }
       done += rows;
     }
     if (ok) {
-      window.isGap = gGapFlags;
+      window.isGap = gapFlags_.get();
       window.firstRow = firstRow;
       window.rowCount = rowCount;
     } else {
@@ -433,7 +434,7 @@ void XkcdActivity::pan(const bool down) {
 // --- Drawing -------------------------------------------------------------
 
 void XkcdActivity::drawComic() {
-  if (!archiveOpen_ || !comic_.valid()) return;
+  if (!archiveOpen_ || !comic_.valid() || !band_) return;
   const xkcd::Rendition r = xkcd::renditionFor(comic_, at_.lens);
   if (!r.valid() || r.stride > kMaxStride) return;
 
@@ -447,12 +448,12 @@ void XkcdActivity::drawComic() {
     int rows = kBandRows;
     if (rows > p.visibleH - drawn) rows = p.visibleH - drawn;
     const uint32_t at = r.offset + static_cast<uint32_t>(p.scrollY + drawn) * r.stride;
-    if (!imageSrc_->read(at, gBand, static_cast<uint32_t>(rows) * r.stride)) {
+    if (!imageSrc_->read(at, band_.get(), static_cast<uint32_t>(rows) * r.stride)) {
       LOG_ERR("XKCD", "artwork read failed for #%u at row %d", static_cast<unsigned>(comic_.num), p.scrollY + drawn);
       return;
     }
     for (int band = 0; band < rows; ++band) {
-      const uint8_t* line = gBand + band * r.stride;
+      const uint8_t* line = band_.get() + band * r.stride;
       const int y = view.y + p.originY + drawn + band;
       for (int x = 0; x < p.visibleW; ++x) {
         // A set bit is ink, which is toybox::blit1bpp's convention and the
@@ -581,6 +582,10 @@ void XkcdActivity::loop() {
 
   if (view_ == View::Reader && (forward || backward)) {
     handleAction(forward ? xkcdui::ActionPanDown : xkcdui::ActionPanUp, 0);
+    return;
+  }
+  if (view_ == View::Alt && (forward || backward)) {
+    handleAction(forward ? xkcdui::ActionAltNext : xkcdui::ActionAltPrevious, 0);
     return;
   }
   if (view_ == View::List && (forward || backward)) {
@@ -729,8 +734,21 @@ void XkcdActivity::handleAction(const fui::ActionId action, const int16_t value)
       }
       break;
     case xkcdui::ActionShowAlt:
+      altPage_ = 0;
       view_ = View::Alt;
       requestUpdate();
+      break;
+    case xkcdui::ActionAltNext:
+      if (altPage_ + 1 < altPages_) {
+        ++altPage_;
+        requestUpdate();
+      }
+      break;
+    case xkcdui::ActionAltPrevious:
+      if (altPage_ > 0) {
+        --altPage_;
+        requestUpdate();
+      }
       break;
     case xkcdui::ActionDismiss:
       view_ = View::Reader;
@@ -802,11 +820,16 @@ void XkcdActivity::runPackDownload() {
     snprintf(url, sizeof(url), "%s%s", kPackBase, part.file);
     snprintf(dest, sizeof(dest), "%s/%s.part", kDir, part.file);
 
+    // Named as it starts: the first two are under a megabyte, so a count would
+    // read "0 of 0 MB", and the comics take a while to reach their first step.
+    snprintf(noticeBody_, sizeof(noticeBody_), "Fetching %s. Back stops it.", part.label);
+    requestUpdateAndWait();
+
     size_t lastPainted = 0;
     const auto progress = [this, &part, &lastPainted, &homeAfterCancel](const size_t got, const size_t total) {
-      // Repaint every ~8MB: each paint is an e-ink refresh, and 140MB at
-      // finer steps would spend more time refreshing than downloading.
-      if (got - lastPainted >= 8u * 1024u * 1024u || (total > 0 && got == total)) {
+      // Every ~4MB: each paint is an e-ink refresh, and 140MB at finer steps
+      // would spend more time refreshing than downloading.
+      if (got - lastPainted >= 4u * 1024u * 1024u) {
         lastPainted = got;
         if (total > 0) {
           snprintf(noticeBody_, sizeof(noticeBody_), "Fetching %s: %u of %u MB. Back stops it.", part.label,
@@ -963,13 +986,18 @@ bool XkcdActivity::fetchOne(const uint16_t num, char* whyNot, const int whyNotCa
 
   char img[192];
   char title[64];
-  char alt[512];
+  auto alt = makeUniqueNoThrow<char[]>(xkcd::kAltBytes);
+  if (!alt) {
+    LOG_ERR("XKCD", "OOM: %d bytes for the alt text", xkcd::kAltBytes);
+    snprintf(whyNot, whyNotCap, "Not enough memory for #%u.", static_cast<unsigned>(num));
+    return false;
+  }
   if (!field("img", img, sizeof(img), false)) {
     snprintf(whyNot, whyNotCap, "#%u has no artwork.", static_cast<unsigned>(num));
     return false;
   }
   field("safe_title", title, sizeof(title), true);
-  field("alt", alt, sizeof(alt), true);
+  field("alt", alt.get(), xkcd::kAltBytes, true);
 
   // THE PUMP LIVES HERE, not only in runUpdate()'s loop, and that is not
   // belt-and-braces. InputManager::update() debounces by COMMITTING A STATE
@@ -1074,7 +1102,7 @@ bool XkcdActivity::fetchOne(const uint16_t num, char* whyNot, const int whyNotCa
     return false;
   }
   auto srcRow = makeUniqueNoThrow<uint8_t[]>(static_cast<size_t>(srcStride));
-  if (!srcRow) {
+  if (!srcRow || !band_) {
     snprintf(whyNot, whyNotCap, "Out of memory converting #%u.", static_cast<unsigned>(num));
     return false;
   }
@@ -1084,12 +1112,12 @@ bool XkcdActivity::fetchOne(const uint16_t num, char* whyNot, const int whyNotCa
       images.close();
       return false;
     }
-    for (int b = 0; b < dstStride; ++b) gBand[b] = static_cast<uint8_t>(~srcRow[b]);
+    for (int b = 0; b < dstStride; ++b) band_[b] = static_cast<uint8_t>(~srcRow[b]);
     // Bits past the width are padding and must be zero, or every row would
     // look inked and the comic would have no gaps for the reader to stop at.
     const int rest = bw % 8;
-    if (rest != 0) gBand[dstStride - 1] &= static_cast<uint8_t>(0xFF << (8 - rest));
-    images.write(gBand, static_cast<size_t>(dstStride));
+    if (rest != 0) band_[dstStride - 1] &= static_cast<uint8_t>(0xFF << (8 - rest));
+    images.write(band_.get(), static_cast<size_t>(dstStride));
   }
   images.close();
 
@@ -1103,7 +1131,7 @@ bool XkcdActivity::fetchOne(const uint16_t num, char* whyNot, const int whyNotCa
     return false;
   }
   texts.write(reinterpret_cast<const uint8_t*>(title), strlen(title) + 1);
-  texts.write(reinterpret_cast<const uint8_t*>(alt), strlen(alt) + 1);
+  texts.write(reinterpret_cast<const uint8_t*>(alt.get()), strlen(alt.get()) + 1);
   texts.close();
 
   xkcd::Comic c{};
@@ -1328,7 +1356,7 @@ void XkcdActivity::render(RenderLock&&) {
       model.hasArchive = archiveOpen_;
       if (archiveOpen_) {
         model.latestNum = archive_.maxNum();
-        model.latestTitle = title_;
+        model.latestTitle = latestTitle_;
         model.comicCount = archive_.count();
         model.readCount = readCount_;
         model.waiting = waiting_;
@@ -1402,7 +1430,8 @@ void XkcdActivity::render(RenderLock&&) {
       model.num = comic_.num;
       model.title = title_;
       model.alt = alt_;
-      xkcdui::buildAlt(screen, model);
+      model.page = altPage_;
+      altPages_ = xkcdui::buildAlt(screen, model);
       break;
     }
     case View::Updating:
