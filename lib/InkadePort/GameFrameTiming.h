@@ -73,7 +73,7 @@ inline bool selfTest() {
         const int64_t now = int64_t(i) * 16667;
         if (clock.boundary(now) != 2 + now / PERIOD_US) return false;
     }
-    // NES PAL stays at 50 Hz on the same 60 Hz display scheduler.
+    // A console running slower than the panel (50 Hz, say) keeps its own pace on the same 60 Hz display scheduler.
     const uint32_t consolePeriods[] = {16667, 20000};
     for (uint32_t period : consolePeriods) {
         clock.reset(0,period);

@@ -10,6 +10,7 @@
 
 #include <cctype>
 
+#include "../Shelf.h"
 #include "GbPlayerActivity.h"
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
@@ -58,7 +59,15 @@ void EmuRomListActivity::scanRoms() {
     return strcasecmp(a.c_str(), b.c_str()) < 0;
   });
   labels.reserve(names.size());
-  for (const auto& s : names) labels.push_back(s.substr(0, s.find_last_of('.')));
+  subtitles.clear();
+  subtitles.reserve(names.size());
+  for (const auto& s : names) {
+    labels.push_back(s.substr(0, s.find_last_of('.')));
+    // InkDeck's save naming: an automatic resume is "<rom>.inkdeck.sav.state0".
+    const std::string state = std::string(kRomDir) + "/" + s + ".inkdeck.sav.state0";
+    const bool resume = Storage.exists(state.c_str()) || Storage.exists((state + ".bak").c_str());
+    subtitles.push_back(resume ? "Resume saved game" : "");
+  }
 
   rowItems.reserve(std::max<size_t>(names.size(), 1));
   if (names.empty()) {
@@ -71,6 +80,7 @@ void EmuRomListActivity::scanRoms() {
     for (size_t i = 0; i < labels.size(); ++i) {
       fui::ListItem item;
       item.label = labels[i].c_str();
+      if (!subtitles[i].empty()) item.subtitle = subtitles[i].c_str();
       item.actionValue = static_cast<int16_t>(i);
       rowItems.push_back(item);
     }
@@ -105,8 +115,13 @@ void EmuRomListActivity::activateIndex(const int index) {
   nav.selected = index;
   const std::string path = std::string(kRomDir) + "/" + names[index];
   LOG_INF("EMU", "launch %s", path.c_str());
-  // The player resets the panel itself and returns here through finish(); nothing
-  // to do with its result.
   startActivityForResult(std::make_unique<GbPlayerActivity>(renderer, mappedInput, path),
-                         [](const ActivityResult&) {});
+                         [this](const ActivityResult& result) {
+                           // "Save & exit to CrossPlay" comes back cancelled: go on up to the shelf.
+                           if (result.isCancelled) {
+                             shelf::leave(renderer, mappedInput);
+                             return;
+                           }
+                           scanRoms();  // a saved game may have appeared
+                         });
 }

@@ -379,10 +379,8 @@ class FASTEPD
     // One physical scan, with four/six-pulse history per pixel, within a native
     // byte-aligned rectangle, with identical triples of native rows (3x scale).
     // Caller owns 1bpp source and rect.w * (rect.h / rowRepeat) / 2 state bytes.
-    // 3 = compact GB/Genesis stripes, 1 = legacy independent 1bpp rows,
-    // 2 = NES packed 2-bit source, exact 9-bit six-pulse history per source pixel.
-    // Optional NES history banks each hold 32 source columns; all must be valid.
-    int videoScan(const BB_RECT& rect, const uint8_t* source, uint8_t* history, bool resetHistory, int rowRepeat = 3, bool reverseNesRows = true, uint8_t* const* nesBanks = nullptr, int nesBankRows = 32);
+    // 3 = compact Game Boy stripes, 1 = legacy independent 1bpp rows.
+    int videoScan(const BB_RECT& rect, const uint8_t* source, uint8_t* history, bool resetHistory, int rowRepeat = 3);
     int videoNeutral();
     // Select between the queued transport and video4's serial row transport.
     // Call only between completed scans. A transport fault requires reboot;

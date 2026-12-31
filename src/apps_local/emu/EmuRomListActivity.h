@@ -32,6 +32,7 @@ class EmuRomListActivity final : public UiListActivity {
   const System system;
   std::vector<std::string> names;                 // file names, in /roms
   std::vector<std::string> labels;                // names without the extension
+  std::vector<std::string> subtitles;             // "Resume saved game" or empty
   std::vector<freeink::ui::ListItem> rowItems;    // points into `labels`
   std::string emptyText;
 };

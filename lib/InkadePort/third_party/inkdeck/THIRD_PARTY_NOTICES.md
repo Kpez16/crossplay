@@ -2,22 +2,11 @@
 
 ## Inkade multi-system build (LILYGO only)
 
-InkDeck 1.3.2 includes Game Boy / Game Boy Color and NES emulation. No Genesis
-core is shipped in this release, including the earlier experimental
-Gwenesis/Musashi/Marat Z80 integration. InkDeck's project license remains
-AGPLv3-or-later. See LICENSE.md and COPYING.
-
-- Nofrendo: Matthew Conte and contributors. Imported from
-  https://github.com/ducalex/retro-go at commit
-  `4ced120669750ca7228fd0414211430c1d923166` using `tools/import_nofrendo.py`.
-  Source headers specify GNU Library General Public License version 2; its
-  full text is in `lib/InkNes/COPYING.LGPL2`. The upstream `COPYING` and
-  `CREDITS` are also preserved. Local changes supply memory-backed saves, bounded ROM validation,
-  grayscale video, input and persistence.
-
-Genesis emulation was removed in InkDeck 1.3.2. Its former core and license
-notices remain available with the historical 1.3.1 release, but are not included
-in this build. GB/GBC and NES retain their existing licenses and save formats.
+InkDeck 1.3.2 includes Game Boy / Game Boy Color and NES emulation. This fork
+ships only the Game Boy / Game Boy Color core (Peanut-GB / CrankBoy, MIT; see
+`lib/InkadePort/crankboy/LICENSE`) with InkDeck's integration code, which remains
+under AGPLv3-or-later (see COPYING). InkDeck's NES core (Nofrendo, LGPL-2) and its
+Genesis code are not part of this fork's source or firmware.
 
 No game ROMs or BIOS files are included. The tagged source and release source
 archive contain the integration, vendored cores, build scripts, local patches,
@@ -171,3 +160,12 @@ phases and the forced-temperature fast full update from its `GxEPD2_750_GDEY075T
 driver. `GxEPD2` is distributed under the GNU General Public License, version 3.
 Its complete license text and corresponding source are available in the linked
 upstream repository.
+
+## DejaVu Sans Bold (pause menu text)
+
+`lib/InkadePort/InkadeFontData.h` holds bitmaps rendered from DejaVu Sans Bold by
+`tools_local/emu/genfont.py`. The DejaVu fonts are derived from Bitstream Vera:
+Copyright (c) 2003 Bitstream, Inc.; DejaVu changes are in the public domain. They
+may be used, copied, modified and embedded, including in bitmap form, under the
+Bitstream Vera Fonts license (https://dejavu-fonts.github.io/License.html), which
+asks only that this notice stay with copies and that the fonts not be sold alone.

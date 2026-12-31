@@ -23,9 +23,10 @@
 #include <FastEPD.h>
 
 #include "GameCore.h"
-#include "InkadeControls.h"
 #include "GameFrameTiming.h"
 #include "GameViewport.h"
+#include "InkadeControls.h"
+#include "InkadeMenu.h"
 
 // Defined in freeink-sdk LgfxEpdDriver.cpp.
 namespace freeink {
@@ -43,6 +44,11 @@ constexpr uint8_t kRotation = 3;
 constexpr int kInset = 8;  // LilygoLayout::INSET: the canvas sits inside the bezel
 constexpr size_t kMaxRomBytes = 4U * 1024U * 1024U;
 constexpr uint32_t kEmuStack = 5120;
+
+// Main thread -> scan task: what to put on the panel next.
+constexpr uint8_t kCmdMenuOpen = 1;   // leave video, draw the menu (slow clear)
+constexpr uint8_t kCmdMenuPaint = 2;  // redraw the menu after a change
+constexpr uint8_t kCmdResume = 3;     // redraw pad and picture, restart the scan
 
 // Internal RAM if there is a block for it, PSRAM otherwise. CrossPlay itself holds
 // most of the internal heap (see the memory notes in docs), so this is a ranking of
@@ -67,6 +73,67 @@ void logHeap(const char* where) {
           unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
           unsigned(heap_caps_get_free_size(MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)));
 }
+
+// ---- Save files. Same names as InkDeck's, so its saves load here and ours there:
+//   <rom>.inkdeck.sav          cartridge RAM            (+ .rtc for clock carts)
+//   <rom>.inkdeck.sav.state0   automatic resume;  .state1 .. .state3  manual slots
+// Every write goes to .tmp first; the previous good copy is kept as .bak.
+
+bool existsEither(const std::string& path) {
+  return Storage.exists(path.c_str()) || Storage.exists((path + ".bak").c_str());
+}
+
+bool writeAtomic(const std::string& path, const void* data, size_t bytes) {
+  const std::string tmp = path + ".tmp", bak = path + ".bak";
+  HalFile f;
+  if (!Storage.openFileForWrite("GBSAVE", tmp, f)) return false;
+  const auto* p = static_cast<const uint8_t*>(data);
+  for (size_t off = 0; off < bytes;) {
+    const size_t n = std::min<size_t>(4096, bytes - off);
+    if (f.write(p + off, n) != n) {
+      f.close();
+      Storage.remove(tmp.c_str());
+      return false;
+    }
+    off += n;
+  }
+  f.flush();
+  f.close();
+  if (Storage.exists(path.c_str())) {
+    if (Storage.exists(bak.c_str())) Storage.remove(bak.c_str());
+    if (!Storage.rename(path.c_str(), bak.c_str())) return false;
+  }
+  return Storage.rename(tmp.c_str(), path.c_str());
+}
+
+// 1: read it all; 0: no such file; -1: there, but unreadable or the wrong size.
+int readExact(const std::string& path, void* out, size_t bytes) {
+  std::string use = path;
+  if (!Storage.exists(use.c_str())) use += ".bak";
+  if (!Storage.exists(use.c_str())) return 0;
+  HalFile f;
+  if (!Storage.openFileForRead("GBSAVE", use, f)) return -1;
+  if (f.size() != bytes) {
+    f.close();
+    return -1;
+  }
+  auto* p = static_cast<uint8_t*>(out);
+  size_t got = 0;
+  while (got < bytes) {
+    const int n = f.read(p + got, std::min<size_t>(4096, bytes - got));
+    if (n <= 0) break;
+    got += n;
+  }
+  f.close();
+  return got == bytes ? 1 : -1;
+}
+
+void saveMessage(char* out, size_t size, bool ok, unsigned slot) {
+  if (ok) snprintf(out, size, "Saved to slot %u", slot);
+  else snprintf(out, size, "Save failed; check SD card");
+}
+
+std::string statePath(const std::string& base, unsigned slot) { return base + ".state" + char('0' + slot); }
 }  // namespace
 
 // Everything the two tasks share. Lives on the heap for the length of one game.
@@ -101,6 +168,19 @@ struct GbPlayerActivity::PlayState {
   std::atomic<uint32_t> packUs{0};
   std::atomic<uint32_t> emuStackLeft{0};
   char error[96] = "";
+
+  // Pause protocol. The emulator parks when pauseReq is set (and says so in
+  // emuParked); the main thread then owns the core. The main thread asks the scan
+  // task to paint with panelCmd and waits for panelAck to reach ackWanted.
+  std::atomic<bool> pauseReq{false};
+  std::atomic<bool> emuParked{false};
+  std::atomic<uint8_t> panelCmd{0};
+  std::atomic<uint32_t> panelAck{0};
+  uint32_t ackWanted = 0;  // main thread only
+  InkadeMenu::View view;   // main thread writes it only while the scan task is idle
+
+  std::string saveBase;  // "<rom>.inkdeck.sav"
+  bool resumeFromState = false;
 };
 #else
 struct GbPlayerActivity::PlayState {};
@@ -109,15 +189,21 @@ struct GbPlayerActivity::PlayState {};
 void GbPlayerActivity::onEnter() {
   Activity::onEnter();
   stage = Stage::Launch;
+  mode = Mode::Run;
   launchPageShown = false;
+  leaveToShelf = false;
   stopRequested = false;
   taskFinished = false;
+  prevAny = prevInBar = prevInWindow = true;
   report[0] = '\0';
   requestUpdate();
 }
 
 void GbPlayerActivity::onExit() {
   // Never leave a task running over a destroyed activity.
+#if FREEINK_DEVICE_LILYGO
+  if (ps && stage == Stage::Playing && !taskFinished) autosaveBeforeLeaving();
+#endif
   if (ps && stage == Stage::Playing) {
     stopRequested = true;
     for (int i = 0; i < 400 && !taskFinished; ++i) delay(20);
@@ -209,6 +295,33 @@ bool GbPlayerActivity::prepare() {
   }
   ps->coreOpen = true;
   logHeap("core open");
+
+  // Cartridge RAM and clock, then whether an automatic resume is waiting. A save
+  // file that is there but does not fit this cartridge is never overwritten.
+  ps->saveBase = romPath + ".inkdeck.sav";
+  size_t ramSize = 0;
+  uint8_t* ram = inkGameRam(&ramSize);
+  if (ram && ramSize && readExact(ps->saveBase, ram, ramSize) < 0) {
+    snprintf(report, sizeof(report), "Invalid save file; left untouched.");
+    return false;
+  }
+  if (inkGameHasRtc()) {
+    uint8_t clock[INK_RTC_STATE_BYTES];
+    const int r = readExact(ps->saveBase + ".rtc", clock, sizeof(clock));
+    if (r < 0 || (r > 0 && !inkGameRtcImport(clock))) {
+      snprintf(report, sizeof(report), "Invalid clock save; left untouched.");
+      return false;
+    }
+  }
+  inkGameSaved();
+  ps->resumeFromState = existsEither(statePath(ps->saveBase, 0));
+
+  // The pause screen's subtitle: the file name without folder and extension.
+  const auto slash = romPath.find_last_of('/');
+  std::string name = slash == std::string::npos ? romPath : romPath.substr(slash + 1);
+  const auto dot = name.find_last_of('.');
+  if (dot != std::string::npos) name.resize(dot);
+  snprintf(ps->view.name, sizeof(ps->view.name), "%s", name.c_str());
   return true;
 }
 
@@ -232,6 +345,14 @@ void GbPlayerActivity::emuTask() {
   xSemaphoreTake(s.emuGo, portMAX_DELAY);  // the scan task has cleaned the screen
   int64_t next = esp_timer_get_time();
   while (!stopRequested) {
+    if (s.pauseReq) {
+      // Parked: between frames, so the main thread may use the core.
+      s.emuParked = true;
+      while (s.pauseReq && !stopRequested) vTaskDelay(pdMS_TO_TICKS(5));
+      s.emuParked = false;
+      next = esp_timer_get_time();
+      continue;
+    }
     const int64_t t0 = esp_timer_get_time();
     if (!inkGameFrame(padMask.load(), s.work)) {
       snprintf(s.error, sizeof(s.error), "Core stopped: %s", inkGameError());
@@ -308,35 +429,62 @@ void GbPlayerActivity::scanTask() {
 
     const BB_RECT rect = {nativeX(kRotation) + kInset, nativeY(kRotation) + kInset, H, W};
 
-    // Warm the game up here, before the emulator task exists, so the first picture
-    // is the title screen and not the black power-on frame.
-    for (int i = 0; i < 6; ++i) {
-      if (!inkGameFrame(0, s.work)) {
+    // What goes on the panel: the pad with the picture in its window, or the menu.
+    auto plot = [&](int x, int y) { panel->drawPixel(x, y, BBEP_BLACK); };
+    auto blit = [&](const uint8_t* packed) {
+      uint8_t* buf = panel->currentBuffer();
+      for (int row = 0; row < SOURCE_W; ++row)
+        for (int rep = 0; rep < SCALE; ++rep)
+          memcpy(buf + (rect.y + row * SCALE + rep) * (960 / 8) + rect.x / 8, packed + row * ROW_BYTES, ROW_BYTES);
+    };
+    auto paintGame = [&](int clearMode) {
+      panel->fillScreen(BBEP_WHITE);
+      InkadeControls::draw(plot);
+      blit(s.slot[s.cur]);
+      panel->fullUpdate(clearMode, true);
+    };
+    auto paintMenu = [&](int clearMode) {
+      panel->fillScreen(BBEP_WHITE);
+      InkadeMenu::draw(plot, s.view);
+      panel->fullUpdate(clearMode, false);  // power the panel down while the menu waits
+    };
+
+    // Automatic resume, if there is one; otherwise warm the game up here, before the
+    // emulator task exists, so the first picture is the title screen and not the
+    // black power-on frame.
+    bool resumed = false;
+    if (s.resumeFromState) {
+      resumed = loadStateSlot(0);
+      LOG_INF("GBSPIKE", resumed ? "resumed from the automatic save" : "automatic save unusable; starting fresh");
+      if (!resumed && !inkGameRestart()) {
         snprintf(report, sizeof(report), "Core stopped: %s", inkGameError());
         goto done;
+      }
+    }
+    if (resumed) {
+      inkGameImage(s.work);
+    } else {
+      for (int i = 0; i < 6; ++i) {
+        if (!inkGameFrame(0, s.work)) {
+          snprintf(report, sizeof(report), "Core stopped: %s", inkGameError());
+          goto done;
+        }
       }
     }
     pack(s.slot[0], s.work, kRotation);
     s.cur = 0;
 
-    // Clean start: white screen, then the first frame blitted into the panel's own
-    // buffer and driven with the slow waveform inside the game rectangle.
+    // Clean start: white screen, then the pad and the first frame, both with the
+    // slow waveform.
     panel->fillScreen(BBEP_WHITE);
     panel->fullUpdate(CLEAR_SLOW, true);
-    // The pad, bezel and labels, plotted into the (now white) buffer, then the
-    // first game frame blitted over the window; one slow full update shows both.
-    panel->fillScreen(BBEP_WHITE);
-    InkadeControls::draw([&](int x, int y) { panel->drawPixel(x, y, BBEP_BLACK); });
-    uint8_t* buf = panel->currentBuffer();
-    for (int row = 0; row < SOURCE_W; ++row)
-      for (int rep = 0; rep < SCALE; ++rep)
-        memcpy(buf + (rect.y + row * SCALE + rep) * (960 / 8) + rect.x / 8, s.slot[0] + row * ROW_BYTES, ROW_BYTES);
-    panel->fullUpdate(CLEAR_SLOW, true);
+    paintGame(CLEAR_SLOW);
 
     // Now the real-time producer (its task already exists, waiting).
     xSemaphoreGive(s.emuGo);
 
     bool reset = true;
+    bool inMenu = false;
     uint32_t scans = 0, repeats = 0;
     uint32_t scanUsTotal = 0;
     uint32_t lastEmuFrames = 0, lastEmuUs = 0, lastPackUs = 0;
@@ -344,6 +492,28 @@ void GbPlayerActivity::scanTask() {
     int64_t lastLog = started;
     int scanRc = BBEP_SUCCESS;
     while (!stopRequested && !s.emuFailed) {
+      // Orders from the main thread (the pause menu).
+      const uint8_t cmd = s.panelCmd.exchange(0);
+      if (cmd) {
+        if (cmd == kCmdMenuOpen) {
+          panel->videoNeutral();
+          paintMenu(CLEAR_SLOW);
+          inMenu = true;
+        } else if (cmd == kCmdMenuPaint) {
+          paintMenu(CLEAR_FAST);
+        } else if (cmd == kCmdResume) {
+          paintGame(CLEAR_SLOW);
+          inMenu = false;
+          reset = true;
+        }
+        s.panelAck.fetch_add(1);
+        continue;
+      }
+      if (inMenu) {  // no scanning while the menu is up
+        vTaskDelay(pdMS_TO_TICKS(10));
+        continue;
+      }
+
       bool fresh = false;
       xSemaphoreTake(s.mtx, portMAX_DELAY);
       if (s.latest >= 0 && s.latest != s.cur) {
@@ -360,18 +530,12 @@ void GbPlayerActivity::scanTask() {
         // buffer, drive the slow clearing waveform over the game rectangle only
         // (the pad is untouched), then restart the scan from a reset history.
         LOG_INF("GBSPIKE", "clean redraw requested");
-        xSemaphoreTake(s.mtx, portMAX_DELAY);
-        const int shown = s.cur;
-        xSemaphoreGive(s.mtx);
-        uint8_t* cb = panel->currentBuffer();
-        for (int row = 0; row < SOURCE_W; ++row)
-          for (int rep = 0; rep < SCALE; ++rep)
-            memcpy(cb + (rect.y + row * SCALE + rep) * (960 / 8) + rect.x / 8, s.slot[shown] + row * ROW_BYTES, ROW_BYTES);
+        blit(s.slot[showing]);
         panel->fullUpdate(CLEAR_SLOW, true, const_cast<BB_RECT*>(&rect));
         reset = true;
       }
       const int64_t t0 = esp_timer_get_time();
-      scanRc = panel->videoScan(rect, s.slot[showing], s.history, reset, SCALE, kRotation == 3);
+      scanRc = panel->videoScan(rect, s.slot[showing], s.history, reset, SCALE);
       reset = false;
       const int64_t t1 = esp_timer_get_time();
       scanUsTotal += uint32_t(t1 - t0);
@@ -429,6 +593,294 @@ done:
   if (report[0]) LOG_ERR("GBSPIKE", "%s", report);
 }
 
+// ---- Saves and states ------------------------------------------------------
+
+bool GbPlayerActivity::saveSram() {
+  size_t size = 0;
+  uint8_t* ram = inkGameRam(&size);
+  bool ok = true;
+  if (ram && size && inkGameDirty()) {
+    ok = writeAtomic(ps->saveBase, ram, size);
+    if (ok) inkGameSaved();
+  }
+  if (ok && inkGameHasRtc()) {
+    uint8_t clock[INK_RTC_STATE_BYTES];
+    if (inkGameRtcExport(clock)) ok = writeAtomic(ps->saveBase + ".rtc", clock, sizeof(clock));
+  }
+  return ok;
+}
+
+bool GbPlayerActivity::saveStateSlot(unsigned slot) {
+  if (!ps || slot > 3) return false;
+  const size_t size = inkGameStateSize();
+  auto* data = size ? static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
+  bool ok = data && inkGameStateExport(data, size);
+  if (ok) ok = writeAtomic(statePath(ps->saveBase, slot), data, size);
+  free(data);
+  LOG_INF("GBSPIKE", "state %u save: %s (%u bytes)", slot, ok ? "ok" : "FAILED", unsigned(size));
+  return ok;
+}
+
+bool GbPlayerActivity::loadStateSlot(unsigned slot) {
+  if (!ps || slot > 3) return false;
+  const size_t size = inkGameStateSize();
+  auto* data = size ? static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)) : nullptr;
+  bool ok = data && readExact(statePath(ps->saveBase, slot), data, size) == 1 && inkGameStateImport(data, size);
+  free(data);
+  LOG_INF("GBSPIKE", "state %u load: %s", slot, ok ? "ok" : "FAILED");
+  return ok;
+}
+
+// After a load or restart: put what the core now shows into the slot the scan task
+// will paint from. Emulator parked, scan task idle.
+void GbPlayerActivity::showCurrentImage() {
+  inkGameImage(ps->work);
+  xSemaphoreTake(ps->mtx, portMAX_DELAY);
+  GameViewport::pack(ps->slot[ps->cur], ps->work, kRotation);
+  ps->latest = -1;
+  xSemaphoreGive(ps->mtx);
+}
+
+void GbPlayerActivity::refreshSlots() {
+  for (unsigned i = 0; i < 4; ++i) ps->view.saved[i] = existsEither(statePath(ps->saveBase, i));
+}
+
+// Any way out that is not the menu (the Home gesture, say): park the emulator and
+// write the same automatic resume the menu's exits do. Best effort and bounded.
+void GbPlayerActivity::autosaveBeforeLeaving() {
+  if (!ps || !ps->coreOpen || ps->saveBase.empty() || ps->emuFailed) return;
+  ps->pauseReq = true;
+  for (int i = 0; i < 30 && !ps->emuParked; ++i) delay(10);
+  if (ps->emuParked) {
+    saveStateSlot(0);
+    saveSram();
+  }
+}
+
+// ---- The pause protocol, main thread ---------------------------------------
+
+GbPlayerActivity::TouchSample GbPlayerActivity::readTouch() {
+  TouchSample t;
+  float nx[4], ny[4];
+  const int n = gpio.getTouchContacts(nx, ny, 4);
+  for (int i = 0; i < n; ++i) {
+    uint16_t x = 0, y = 0;
+    if (!LilygoLayout::mapTouch(static_cast<uint16_t>(nx[i] * LilygoLayout::PANEL_W),
+                                static_cast<uint16_t>(ny[i] * LilygoLayout::PANEL_H), kRotation, x, y))
+      continue;
+    if (!t.any) {
+      t.any = true;
+      t.x = x;
+      t.y = y;
+    }
+    t.mask |= InkadeControls::buttonsAt(x, y);
+    t.inBar |= InkadeControls::inTopBar(x, y);
+    t.inWindow |= InkadeControls::inGameWindow(x, y);
+  }
+  t.pressEdge = t.any && !prevAny;
+  t.barEdge = t.inBar && !prevInBar;
+  t.windowEdge = t.inWindow && !prevInWindow;
+  prevAny = t.any;
+  prevInBar = t.inBar;
+  prevInWindow = t.inWindow;
+  return t;
+}
+
+void GbPlayerActivity::beginPause() {
+  padMask = 0;
+  ps->pauseReq = true;
+  mode = Mode::PauseWait;
+  modeSinceMs = millis();
+}
+
+// The emulator is parked: save the cartridge RAM, then bring the menu up.
+void GbPlayerActivity::enterMenu() {
+  const bool ramOk = saveSram();
+  refreshSlots();
+  ps->view.page = InkadeMenu::Page::Main;
+  ps->view.confirm = InkadeMenu::Confirm::None;
+  ps->view.canSave = true;
+  snprintf(ps->view.message, sizeof(ps->view.message), "%s", ramOk ? "" : "Could not save game data; check SD card");
+  ps->ackWanted = ps->panelAck.load() + 1;
+  ps->panelCmd = kCmdMenuOpen;
+  mode = Mode::Menu;
+}
+
+void GbPlayerActivity::repaintMenu() {
+  ps->ackWanted = ps->panelAck.load() + 1;
+  ps->panelCmd = kCmdMenuPaint;
+}
+
+void GbPlayerActivity::resumePlay() {
+  padMask = 0;
+  cleanRequested = false;
+  ps->view.page = InkadeMenu::Page::Main;
+  ps->view.message[0] = '\0';
+  ps->ackWanted = ps->panelAck.load() + 1;
+  ps->panelCmd = kCmdResume;
+  mode = Mode::Resuming;
+}
+
+void GbPlayerActivity::menuBack() {
+  if (ps->view.page == InkadeMenu::Page::Confirm) {
+    ps->view.page = InkadeMenu::Page::Main;
+    repaintMenu();
+  } else {
+    resumePlay();
+  }
+}
+
+// Save the automatic resume and cartridge RAM, then end the session; loop() sees
+// the scan task finish and returns to the ROM list, or on to CrossPlay.
+void GbPlayerActivity::leaveGame(bool toShelf) {
+  if (!(saveStateSlot(0) && saveSram())) {
+    snprintf(ps->view.message, sizeof(ps->view.message), "Save failed; check SD card");
+    repaintMenu();
+    return;
+  }
+  leaveToShelf = toShelf;
+  mode = Mode::Leaving;
+  stopRequested = true;
+}
+
+void GbPlayerActivity::menuTouch(int x, int y) {
+  using namespace InkadeMenu;
+  View& v = ps->view;
+  uint8_t slot = 0;
+  switch (hit(v, x, y, slot)) {
+    case Action::None:
+      break;
+    case Action::Back:
+      menuBack();
+      break;
+    case Action::Resume:
+      resumePlay();
+      break;
+    case Action::SaveSlot:
+      v.slot = slot;
+      if (v.saved[slot]) {
+        v.page = Page::Confirm;
+        v.confirm = Confirm::ReplaceSlot;
+      } else {
+        const bool ok = saveStateSlot(slot);
+        v.saved[slot] = v.saved[slot] || ok;
+        saveMessage(v.message, sizeof(v.message), ok, slot);
+      }
+      repaintMenu();
+      break;
+    case Action::LoadSlot:
+      v.slot = slot;
+      v.page = Page::Confirm;
+      v.confirm = Confirm::LoadSlot;
+      repaintMenu();
+      break;
+    case Action::SaveToList:
+      leaveGame(false);
+      break;
+    case Action::SaveToShelf:
+      leaveGame(true);
+      break;
+    case Action::Restart:
+      v.page = Page::Confirm;
+      v.confirm = Confirm::Restart;
+      repaintMenu();
+      break;
+    case Action::ConfirmNo:
+      v.page = Page::Main;
+      repaintMenu();
+      break;
+    case Action::ConfirmYes: {
+      const Confirm what = v.confirm;
+      v.page = Page::Main;
+      v.confirm = Confirm::None;
+      if (what == Confirm::ReplaceSlot) {
+        const bool ok = saveStateSlot(v.slot);
+        saveMessage(v.message, sizeof(v.message), ok, v.slot);
+        repaintMenu();
+      } else if (what == Confirm::LoadSlot) {
+        if (loadStateSlot(v.slot)) {
+          showCurrentImage();
+          resumePlay();
+        } else {
+          snprintf(v.message, sizeof(v.message), "Unreadable or incompatible save");
+          repaintMenu();
+        }
+      } else if (what == Confirm::Restart) {
+        bool ok = inkGameRestart();
+        for (int i = 0; ok && i < 6; ++i) ok = inkGameFrame(0, ps->work);
+        if (ok) {
+          showCurrentImage();
+          resumePlay();
+        } else {
+          snprintf(v.message, sizeof(v.message), "%s", inkGameError());
+          v.canSave = false;
+          repaintMenu();
+        }
+      }
+      break;
+    }
+  }
+}
+
+void GbPlayerActivity::playLoop() {
+  if (!ps) return;  // already released; finish() is on its way
+  const bool back = mappedInput.wasReleased(MappedInputManager::Button::Back);
+  const TouchSample t = readTouch();
+
+  if (taskFinished) {
+    releaseAll();
+    renderer.promoteNextRefresh(HalDisplay::FULL_REFRESH);
+    if (report[0]) {  // a failure: say why before leaving
+      stage = Stage::Done;
+      requestUpdate();
+    } else {
+      if (leaveToShelf) {  // the ROM list below us hands this on to the shelf
+        ActivityResult result;
+        result.isCancelled = true;
+        setResult(std::move(result));
+      }
+      finish();
+    }
+    return;
+  }
+
+  switch (mode) {
+    case Mode::Run:
+      padMask = t.mask;
+      if (back || t.barEdge) {
+        beginPause();
+      } else if (t.windowEdge) {
+        cleanRequested = true;
+      }
+      break;
+    case Mode::PauseWait:
+      if (ps->emuParked) {
+        enterMenu();
+      } else if (millis() - modeSinceMs > 1500) {
+        snprintf(report, sizeof(report), "The emulator did not pause.");
+        stopRequested = true;
+        mode = Mode::Leaving;
+      }
+      break;
+    case Mode::Menu:
+      if (ps->panelAck.load() != ps->ackWanted) break;  // the panel is still being painted
+      if (back) {
+        menuBack();
+      } else if (t.pressEdge) {
+        menuTouch(t.x, t.y);
+      }
+      break;
+    case Mode::Resuming:
+      if (ps->panelAck.load() == ps->ackWanted) {  // the picture is back on the panel
+        ps->pauseReq = false;
+        mode = Mode::Run;
+      }
+      break;
+    case Mode::Leaving:
+      break;
+  }
+}
+
 #else  // not a T5 build
 
 void GbPlayerActivity::releaseAll() {}
@@ -440,50 +892,13 @@ void GbPlayerActivity::scanEntry(void*) {}
 void GbPlayerActivity::emuEntry(void*) {}
 void GbPlayerActivity::scanTask() {}
 void GbPlayerActivity::emuTask() {}
+void GbPlayerActivity::playLoop() {}
 
-#endif
-
-#if FREEINK_DEVICE_LILYGO
-// Main thread, every pass: up to four fingers, the held pad buttons for the
-// emulator, a tap on the picture for a clean redraw, and the top bar to leave.
-void GbPlayerActivity::readTouchPad() {
-  float nx[4], ny[4];
-  const int n = gpio.getTouchContacts(nx, ny, 4);
-  uint8_t mask = 0;
-  bool inBar = false, inWindow = false;
-  for (int i = 0; i < n; ++i) {
-    uint16_t x = 0, y = 0;
-    if (!LilygoLayout::mapTouch(static_cast<uint16_t>(nx[i] * LilygoLayout::PANEL_W),
-                                static_cast<uint16_t>(ny[i] * LilygoLayout::PANEL_H), kRotation, x, y))
-      continue;
-    mask |= InkadeControls::buttonsAt(x, y);
-    inBar |= InkadeControls::inTopBar(x, y);
-    inWindow |= InkadeControls::inGameWindow(x, y);
-  }
-  padMask = mask;
-  if (inBar && !prevInBar) stopRequested = true;
-  if (inWindow && !prevInWindow) cleanRequested = true;
-  prevInBar = inBar;
-  prevInWindow = inWindow;
-}
-#else
-void GbPlayerActivity::readTouchPad() {}
 #endif
 
 void GbPlayerActivity::loop() {
   if (stage == Stage::Playing) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) stopRequested = true;
-    readTouchPad();
-    if (taskFinished) {
-      releaseAll();
-      renderer.promoteNextRefresh(HalDisplay::FULL_REFRESH);
-      if (report[0]) {  // a failure: say why before leaving
-        stage = Stage::Done;
-        requestUpdate();
-      } else {
-        finish();  // back to the ROM list
-      }
-    }
+    playLoop();
     return;
   }
   if (stage == Stage::Launch) {
@@ -516,6 +931,7 @@ void GbPlayerActivity::loop() {
         stopRequested = true;
         xSemaphoreGive(ps->go);
         stage = Stage::Playing;  // loop() releases everything when it reports finished
+        mode = Mode::Leaving;
         return;
       }
       releaseAll();
@@ -534,6 +950,8 @@ void GbPlayerActivity::loop() {
     return;
 #endif
     stage = Stage::Playing;
+    mode = Mode::Run;
+    prevAny = prevInBar = prevInWindow = true;  // the finger that picked the game must lift first
     return;
   }
   // Done: only reached with a failure page showing.

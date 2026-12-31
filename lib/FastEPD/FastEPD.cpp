@@ -35,7 +35,6 @@
 #if defined(BOARD_LILYGO_T5S3_PRO)
 #include "InkDeckVideoPulse.h"
 #include "InkDeckQueuedVideo.h"
-#include "InkDeckNesVideo.h"
 #include <soc/soc_memory_types.h>
 #endif
 
@@ -837,36 +836,18 @@ int FASTEPD::partialUpdate(bool bKeepOn, int iStartLine, int iEndLine)
 } /* partialUpdate() */
 
 #if defined(BOARD_LILYGO_T5S3_PRO)
-namespace {
-struct NesScanProfile {
-    uint32_t* stages;
-    uint32_t begin() const { return micros(); }
-    void end(InkDeckVideoPulse::NesScanStage stage,uint32_t started) const {
-        stages[unsigned(stage)]+=uint32_t(micros()-started);
-    }
-};
-struct ResidentNesHistory {
-    bool operator()(const uint8_t* state) const { return esp_ptr_internal(state); }
-};
-}
-int FASTEPD::videoScan(const BB_RECT& rect, const uint8_t* source, uint8_t* history, bool resetHistory, int rowRepeat, bool reverseNesRows, uint8_t* const* nesBanks, int nesBankRows)
+int FASTEPD::videoScan(const BB_RECT& rect, const uint8_t* source, uint8_t* history, bool resetHistory, int rowRepeat)
 {
     if (_videoFault) return BBEP_IO_ERROR;
     // This path is deliberately limited to the validated H752-01 mapping.
-    if (!source || (!history && !nesBanks) || _state.iPanelType != BB_PANEL_EPDIY_V7 ||
+    if (!source || !history || _state.iPanelType != BB_PANEL_EPDIY_V7 ||
         _state.mode != BB_MODE_1BPP || _state.iFlags != BB_PANEL_FLAG_NONE ||
         rect.x < 0 || rect.y < 0 || rect.w <= 0 || rect.h <= 0 ||
-        (rowRepeat < 1 || rowRepeat > 3) ||
-        (rowRepeat==2 && (_videoPulses!=6 || _videoSettledBoost || rect.w!=480 || rect.h!=512)) ||
-        (rowRepeat!=2 && nesBanks) ||
+        (rowRepeat != 1 && rowRepeat != 3) ||
         (rect.x & 7) || (rect.w % 24) || (rect.h % rowRepeat) ||
         _state.native_width != 960 || _state.panelDef.iLinePadding != 16 ||
         rect.x + rect.w > _state.native_width || rect.y + rect.h > _state.native_height)
         return BBEP_ERROR_BAD_PARAMETER;
-    if(nesBanks) {
-        if(nesBankRows<=0 || (rect.h/2)%nesBankRows)return BBEP_ERROR_BAD_PARAMETER;
-        for(int i=0;i<rect.h/2/nesBankRows;++i)if(!nesBanks[i])return BBEP_ERROR_BAD_PARAMETER;
-    }
     if (bbepEinkPower(&_state, 1) != BBEP_SUCCESS) return BBEP_IO_ERROR;
     // Voltage, pixel clock, row-start timing and pixel pulses are unchanged.
     // The scan-tail experiment adds ONLY one neutral row/latch after the 540
@@ -877,7 +858,6 @@ int FASTEPD::videoScan(const BB_RECT& rect, const uint8_t* source, uint8_t* hist
     const int outPitch = _state.native_width / 4;
     static const InkDeckVideoPulse::PackedLut fourPulses(4), sixPulses(6), settled(6, true);
     const auto& pulseLut = _videoPulses == 6 ? (_videoSettledBoost ? settled : sixPulses) : fourPulses;
-    static const InkDeckVideoPulse::NesPackedLut nesLut;
     // Include each row's trailing clocks in its OWN DMA allocation. Padding
     // must never overlap the other row while it is being prepared.
     DMA_ATTR static uint8_t rows[5 * 256];
@@ -899,13 +879,6 @@ int FASTEPD::videoScan(const BB_RECT& rect, const uint8_t* source, uint8_t* hist
         }
         return true;
     };
-    // Sample occasionally, never time every row of every gameplay scan. The
-    // ordinary specialization compiles all profiler hooks away. Timings are
-    // CPU wall times (DMA overlaps preparation), not additive panel latencies.
-    static unsigned nesScans=0;
-    const bool profileNes=rowRepeat==2 && !resetHistory && _videoQueued && (++nesScans%180==0);
-    uint32_t nesStages[4]={};
-    const uint32_t profileStarted=profileNes ? micros() : 0;
     if (!waitSerial(0)) return fail();
     bbepRowControl(&_state, ROW_START);
     bool success;
@@ -929,13 +902,7 @@ int FASTEPD::videoScan(const BB_RECT& rect, const uint8_t* source, uint8_t* hist
                 return esp_lcd_panel_io_tx_color(io_handle, -1, row,
                     outPitch + _state.panelDef.iLinePadding) == ESP_OK;
             };
-        if(profileNes) success=InkDeckVideoPulse::queueNes(nesLut,source,history,rows,256,
-            _state.native_height,rect.x,rect.y,rect.w,rect.h,resetHistory,reverseNesRows,sendQueued,waitQueued,
-            _videoScanTail,true,nesBanks,nesBankRows,NesScanProfile{nesStages},ResidentNesHistory{});
-        else if(rowRepeat==2) success=InkDeckVideoPulse::queueNes(nesLut,source,history,rows,256,
-            _state.native_height,rect.x,rect.y,rect.w,rect.h,resetHistory,reverseNesRows,sendQueued,waitQueued,
-            _videoScanTail,true,nesBanks,nesBankRows,InkDeckVideoPulse::NoNesScanProfile{},ResidentNesHistory{});
-        else success = InkDeckVideoPulse::queueTriples(pulseLut, source, history, rows, 256,
+        success = InkDeckVideoPulse::queueTriples(pulseLut, source, history, rows, 256,
             _state.native_height, rect.x, rect.y, rect.w, rect.h, resetHistory,sendQueued, waitQueued, _videoScanTail, rowRepeat,
             _videoHistory2, _videoHistorySplit);
         // Completed is release-published only after the final callback stops
@@ -949,24 +916,12 @@ int FASTEPD::videoScan(const BB_RECT& rect, const uint8_t* source, uint8_t* hist
                 return esp_lcd_panel_io_tx_color(io_handle, -1, row,
                     outPitch + _state.panelDef.iLinePadding) == ESP_OK;
             };
-        if(rowRepeat==2) success=InkDeckVideoPulse::queueNes(nesLut,source,history,rows,256,
-            _state.native_height,rect.x,rect.y,rect.w,rect.h,resetHistory,reverseNesRows,sendSerial,waitSerial,
-            _videoScanTail,false,nesBanks,nesBankRows,InkDeckVideoPulse::NoNesScanProfile{},ResidentNesHistory{});
-        else success = InkDeckVideoPulse::scanTriplesChecked(pulseLut, source, history, rows, 256,
+        success = InkDeckVideoPulse::scanTriplesChecked(pulseLut, source, history, rows, 256,
             _state.native_height, rect.x, rect.y, rect.w, rect.h, resetHistory,sendSerial, waitSerial, _videoScanTail, rowRepeat,
             _videoHistory2, _videoHistorySplit);
     }
     if (!success) return fail();
     delayMicroseconds(230); // Match the normal driver's inter-scan settling time.
-    if(profileNes) {
-        unsigned internal=0,banks=nesBanks ? rect.h/2/nesBankRows : 0;
-        for(unsigned i=0;i<banks;++i)if(esp_ptr_internal(nesBanks[i]))++internal;
-        Serial.printf("NES scan sample: copy %.2f; pulses %.2f; submit %.2f; wait %.2f; total %.2f ms; internal banks %u/%u; internal free %u; largest %u\n",
-            nesStages[0]/1000.f,nesStages[1]/1000.f,nesStages[2]/1000.f,nesStages[3]/1000.f,
-            uint32_t(micros()-profileStarted)/1000.f,internal,banks,
-            unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)),
-            unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL|MALLOC_CAP_8BIT)));
-    }
     return BBEP_SUCCESS;
 }
 

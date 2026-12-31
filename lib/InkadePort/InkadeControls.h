@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "GameViewport.h"
+#include "InkadeFont.h"
 #include "LilygoLayout.h"
 
 namespace InkadeControls {
@@ -25,7 +26,7 @@ constexpr int SMALL_LENGTH = 82, SMALL_HEIGHT = 26;
 constexpr int BEZEL_X = 10, BEZEL_Y = 60, BEZEL_W = 504, BEZEL_H = 466;
 constexpr int GRILLE_X = 355, GRILLE_Y = 838, GRILLE_STEP_X = 24, GRILLE_STEP_Y = 10;
 constexpr int GRILLE_DX = 36, GRILLE_DY = 66;
-constexpr int TOP_BAR_H = 60;  // a tap here leaves the game
+constexpr int TOP_BAR_H = 60;  // a tap here pauses the game
 
 // Game Boy button bits, as the core wants them.
 constexpr uint8_t BTN_A = 0x01, BTN_B = 0x02, BTN_SELECT = 0x04, BTN_START = 0x08;
@@ -192,11 +193,11 @@ void draw(Plot plot) {
       for (int t = 0; t <= GRILLE_DY; ++t) px(x0 + off + GRILLE_DX * t / GRILLE_DY, y0 + t);
   }
 
-  // EXIT, top left; the whole top bar takes the tap.
+  // MENU, top left; the whole top bar takes the tap (it opens the pause menu).
   for (int y = 10; y < 50; ++y)
     for (int x = 12; x < 132; ++x)
       if (roundRectHit(x, y, 12, 10, 120, 40, 8) && !roundRectHit(x, y, 14, 12, 116, 36, 6)) px(x, y);
-  glyphText("EXIT", 3, 72, 19);
+  InkadeFont::drawCentered(px, InkadeFont::body(), "Menu", 72, 37);
 }
 
 }  // namespace InkadeControls
