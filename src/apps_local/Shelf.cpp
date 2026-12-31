@@ -43,6 +43,7 @@
 #include "study/StudyActivity.h"
 #include "sudoku/SudokuActivity.h"
 #include "tak/TakActivity.h"
+#include "emu/EmuRomListActivity.h"
 #include "toybattle/ToyBattleActivity.h"
 #include "traintracks/TrainTracksActivity.h"
 #include "trivia/TriviaActivity.h"
@@ -62,6 +63,8 @@ namespace {
 // rather than literalness: a crown, a hull, a grid and a card suit share no
 // shape, so a row is scannable before the label is read.
 constexpr shelf::Item kGames[] = {
+    {"GAME BOY", &icon_go_32, &EmuRomListActivity::createGb},
+    {"GAME BOY COLOR", &icon_go_32, &EmuRomListActivity::createGbc},
     {"CHESS", &icon_chess_32, &ChessActivity::create},
     {"BATTLESHIP", &icon_battleship_32, &BattleshipActivity::create},
     {"CONNECTIONS", &icon_connections_32, &ConnectionsActivity::create},
